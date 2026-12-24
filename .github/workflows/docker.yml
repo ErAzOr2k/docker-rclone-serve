@@ -1,0 +1,69 @@
+name: Docker Build
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+  schedule:
+    - cron: '15 5 * * 1'
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: docker-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build image
+        run: docker build --pull -t app:test .
+
+      - name: Smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p /tmp/data
+          echo hello > /tmp/data/test.txt
+
+          docker run -d --name app-test -p 127.0.0.1:8080:8080 \
+            -v /tmp/data:/data -e REMOTE=/data app:test
+
+          trap 'docker logs app-test; docker rm -f app-test' EXIT
+
+          sleep 3
+          test "$(curl -fsS http://127.0.0.1:8080/test.txt)" = hello
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # publishes exactly the image that was tested above
+      - name: Publish
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          DATE=$(date -u +%Y%m%d)
+          VERSION=$(docker run --rm app:test rclone version | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n1)
+          test -n "$VERSION"
+          TAGS="latest $VERSION $VERSION-$DATE"
+
+          for tag in $TAGS; do
+            docker tag app:test "$IMAGE:$tag"
+            docker push "$IMAGE:$tag"
+          done
